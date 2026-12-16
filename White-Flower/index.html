@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Peony</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: grid; place-items: center; }
+  #view { display: block; }
+  #msg { position: fixed; inset: 0; display: none; place-items: center; color: #bbb;
+         font: 16px/1.4 system-ui, sans-serif; text-align: center; padding: 24px; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="msg">flower.jpg was not found. Keep it in the same folder as index.html.</div>
+<script>
+(() => {
+  const IMG_H = 760, MARGIN = 90;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+
+  const img = new Image();
+  img.onload = start;
+  img.onerror = () => { document.getElementById('msg').style.display = 'grid'; };
+  img.src = 'flower.jpg';
+
+  // box blur (run 3 times ~ gaussian), zero padding at the edges
+  function boxBlur(src, w, h, r, passes) {
+    let a = src, b = new Float32Array(w * h);
+    const win = 2 * r + 1;
+    for (let p = 0; p < passes; p++) {
+      for (let y = 0; y < h; y++) {
+        const row = y * w; let sum = 0;
+        for (let i = 0; i <= r && i < w; i++) sum += a[row + i];
+        for (let x = 0; x < w; x++) {
+          b[row + x] = sum / win;
+          const ad = x + r + 1, rm = x - r;
+          if (ad < w) sum += a[row + ad];
+          if (rm >= 0) sum -= a[row + rm];
+        }
+      }
+      [a, b] = [b, a];
+      for (let x = 0; x < w; x++) {
+        let sum = 0;
+        for (let i = 0; i <= r && i < h; i++) sum += a[i * w + x];
+        for (let y = 0; y < h; y++) {
+          b[y * w + x] = sum / win;
+          const ad = y + r + 1, rm = y - r;
+          if (ad < h) sum += a[ad * w + x];
+          if (rm >= 0) sum -= a[rm * w + x];
+        }
+      }
+      [a, b] = [b, a];
+    }
+    return a;
+  }
+
+  function start() {
+    const iw = Math.floor(img.width * IMG_H / img.height);
+    const CW = iw + 2 * MARGIN, CH = IMG_H + 2 * MARGIN;
+
+    // ---------- load + prepare the picture ----------
+    const base = mk(CW, CH);
+    const bx = base.getContext('2d', { willReadFrequently: true });
+    bx.fillStyle = '#000'; bx.fillRect(0, 0, CW, CH);
+    bx.imageSmoothingQuality = 'high';
+    bx.drawImage(img, MARGIN, MARGIN, iw, IMG_H);
+    const id = bx.getImageData(0, 0, CW, CH), d = id.data;
+
+    // feather the picture's edges into the black margin
+    const fx = new Float32Array(CW), fy = new Float32Array(CH);
+    for (let i = 0; i < CW; i++) fx[i] = Math.min(1, Math.max(0, Math.min(i - MARGIN, CW - MARGIN - 1 - i) / 45));
+    for (let j = 0; j < CH; j++) fy[j] = Math.min(1, Math.max(0, Math.min(j - MARGIN, CH - MARGIN - 1 - j) / 45));
+    for (let y = 0; y < CH; y++) {
+      for (let x = 0; x < CW; x++) {
+        const f = fy[y] * fx[x];
+        if (f < 1) {
+          const k = (y * CW + x) * 4;
+          d[k] *= f; d[k + 1] *= f; d[k + 2] *= f;
+        }
+      }
+    }
+    bx.putImageData(id, 0, 0);
+
+    // ---------- soft glow = blurred bright parts ----------
+    const bd = new ImageData(CW, CH);
+    const PART_LIMIT_Y = CH - MARGIN - Math.floor(IMG_H * 0.2);
+    const cand = [];
+    for (let y = 0; y < CH; y++) {
+      for (let x = 0; x < CW; x++) {
+        const k = (y * CW + x) * 4;
+        const lum = (d[k] + d[k + 1] + d[k + 2]) / 3 / 255;
+        if (lum > 0.55) { bd.data[k] = d[k]; bd.data[k + 1] = d[k + 1]; bd.data[k + 2] = d[k + 2]; }
+        bd.data[k + 3] = 255;
+        if (lum > 0.6 && y < PART_LIMIT_Y) cand.push(y * CW + x);
+      }
+    }
+    const bright = mk(CW, CH); bright.getContext('2d').putImageData(bd, 0, 0);
+    const gw = Math.ceil(CW / 4), gh = Math.ceil(CH / 4);
+    const half = mk(Math.ceil(CW / 2), Math.ceil(CH / 2));
+    const hx = half.getContext('2d'); hx.imageSmoothingQuality = 'high';
+    hx.drawImage(bright, 0, 0, half.width, half.height);
+    const small = mk(gw, gh);
+    const sx = small.getContext('2d', { willReadFrequently: true }); sx.imageSmoothingQuality = 'high';
+    sx.drawImage(half, 0, 0, gw, gh);
+    const sd = sx.getImageData(0, 0, gw, gh);
+    for (let c = 0; c < 3; c++) {
+      const ch = new Float32Array(gw * gh);
+      for (let i = 0; i < gw * gh; i++) ch[i] = sd.data[i * 4 + c];
+      const out = boxBlur(ch, gw, gh, 4, 3);
+      for (let i = 0; i < gw * gh; i++) sd.data[i * 4 + c] = out[i];
+    }
+    for (let i = 0; i < gw * gh; i++) sd.data[i * 4 + 3] = 255;
+    sx.putImageData(sd, 0, 0);
+    const glow = mk(CW, CH);
+    const gx = glow.getContext('2d'); gx.imageSmoothingQuality = 'high';
+    gx.drawImage(small, 0, 0, CW, CH);
+
+    // ---------- water ripples (lower part of the picture) ----------
+    const waterY0 = MARGIN + Math.floor(IMG_H * 0.80);
+    const waterEnd = CH - MARGIN;
+    const nW = waterEnd - waterY0;
+
+    // ---------- particles that float up off the bright petals ----------
+    const N = cand.length ? 3500 : 0;
+    const SX = new Float32Array(N), SY = new Float32Array(N), col = new Array(N);
+    const life = new Float32Array(N), speed = new Float32Array(N), rise = new Float32Array(N), sway = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const p = cand[Math.floor(Math.random() * cand.length)];
+      const px = p % CW, py = (p - px) / CW, k = p * 4;
+      SX[i] = px; SY[i] = py;
+      const r = Math.min(255, d[k] * 1.3 + 40), g = Math.min(255, d[k + 1] * 1.3 + 40), b = Math.min(255, d[k + 2] * 1.3 + 40);
+      col[i] = `rgb(${r | 0},${g | 0},${b | 0})`;
+      life[i] = Math.random();
+      speed[i] = rnd(0.0015, 0.005);
+      rise[i] = rnd(30, 150);
+      sway[i] = rnd(0, 6.28);
+    }
+
+    // background twinkles
+    const S = 90, TX = [], TY = [], TPH = [];
+    for (let i = 0; i < S; i++) { TX.push(rnd(0, CW) | 0); TY.push(rnd(0, CH * 0.8) | 0); TPH.push(rnd(0, 6.28)); }
+
+    // ---------- display ----------
+    const view = document.getElementById('view');
+    view.width = CW; view.height = CH;
+    const vx = view.getContext('2d'); vx.imageSmoothingQuality = 'high';
+    const work = mk(CW, CH), wx = work.getContext('2d');
+    function fit() {
+      const s = Math.min(innerWidth / CW, innerHeight / CH);
+      view.style.width = (CW * s) + 'px';
+      view.style.height = (CH * s) + 'px';
+    }
+    fit(); addEventListener('resize', fit);
+
+    let t = 0, last = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.1, (now - last) / 1000); last = now;
+      const k = dt * 60;
+      t += 0.035 * k;
+
+      wx.globalCompositeOperation = 'source-over';
+      wx.globalAlpha = 1;
+      wx.drawImage(base, 0, 0);
+
+      // 1) rippling water: shift each row sideways by a moving sine wave
+      for (let r = 0; r < nW; r++) {
+        const row = waterY0 + r, depth = r / Math.max(1, nW - 1);
+        const sh = Math.trunc(3.2 * Math.sin(row * 0.13 + t * 2.2) * (0.3 + depth));
+        if (sh) wx.drawImage(base, 0, row, CW, 1, -sh, row, CW, 1);
+      }
+
+      // 2) breathing glow
+      wx.globalCompositeOperation = 'lighter';
+      wx.globalAlpha = 0.14 + 0.12 * Math.sin(t * 1.1);
+      wx.drawImage(glow, 0, 0);
+
+      // 3) light particles rising and fading
+      for (let i = 0; i < N; i++) {
+        life[i] += speed[i] * k;
+        if (life[i] >= 1) life[i] = 0;
+        const ph = Math.sin(life[i] * Math.PI);
+        if (ph < 0.01) continue;
+        const px = SX[i] + Math.sin(t * 1.3 + sway[i]) * 6 + life[i] * 10;
+        const py = SY[i] - life[i] * rise[i];
+        if (px <= 1 || px >= CW - 2 || py <= 1 || py >= CH - 2) continue;
+        const xi = px | 0, yi = py | 0, a = ph * 0.9;
+        wx.fillStyle = col[i];
+        wx.globalAlpha = a * 0.4;
+        wx.fillRect(xi - 1, yi, 3, 1);
+        wx.fillRect(xi, yi - 1, 1, 3);
+        wx.globalAlpha = a * 0.2;
+        wx.fillRect(xi, yi, 1, 1);
+      }
+
+      // 4) twinkling sparkles
+      wx.fillStyle = '#fff';
+      for (let i = 0; i < S; i++) {
+        const b = Math.min(255, Math.max(0, 120 + 130 * Math.sin(t * 3 + TPH[i]))) / 255;
+        wx.globalAlpha = b * 0.5;
+        wx.fillRect(TX[i] - 1, TY[i], 3, 1);
+        wx.fillRect(TX[i], TY[i] - 1, 1, 3);
+      }
+
+      // 5) breathing zoom: crop a hair inward then scale back up
+      const m = Math.trunc(2 + 5 * (0.5 + 0.5 * Math.sin(t * 1.1)));
+      wx.globalAlpha = 1; wx.globalCompositeOperation = 'source-over';
+      vx.drawImage(work, m, m, CW - 2 * m, CH - 2 * m, 0, 0, CW, CH);
+
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+</body>
+</html>
